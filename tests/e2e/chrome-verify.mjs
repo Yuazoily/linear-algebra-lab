@@ -1,0 +1,395 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.resolve(__dirname, '..', '..');
+const distDir = path.join(projectRoot, 'dist');
+const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const CHAPTER_IDS = ['ch1', 'ch2', 'ch3', 'ch4', 'ch5', 'ch6', 'ch7', 'ch8'];
+
+function assert(cond, message) {
+  if (!cond) {
+    throw new Error(`Assertion failed: ${message}`);
+  }
+}
+
+function auditDistOfflineAndRelativePaths() {
+  const indexPath = path.join(distDir, 'index.html');
+  assert(fs.existsSync(indexPath), `Missing ${indexPath}; run npm run build first`);
+  const html = fs.readFileSync(indexPath, 'utf8');
+
+  assert(!/https?:\/\//i.test(html), 'dist/index.html contains external http(s):// URL');
+  assert(/\.\//.test(html), 'dist/index.html does not use relative ./ paths');
+
+  const assetsDir = path.join(distDir, 'assets');
+  assert(fs.existsSync(assetsDir), 'Missing dist/assets directory');
+  const assetFiles = fs.readdirSync(assetsDir);
+  const cssFiles = assetFiles.filter((f) => f.endsWith('.css'));
+  const woff2Files = assetFiles.filter((f) => f.endsWith('.woff2'));
+  assert(cssFiles.length > 0, 'No CSS bundle found in dist/assets');
+  assert(woff2Files.length > 0, 'No bundled KaTeX .woff2 font files found in dist/assets');
+
+  for (const cssFile of cssFiles) {
+    const css = fs.readFileSync(path.join(assetsDir, cssFile), 'utf8');
+    const urlMatches = css.match(/url\(([^)]+)\)/gi) ?? [];
+    for (const u of urlMatches) {
+      assert(!/https?:\/\//i.test(u), `${cssFile} contains external URL: ${u}`);
+    }
+  }
+
+  return {
+    indexUsesRelativePaths: true,
+    cssBundles: cssFiles.length,
+    bundledWoff2Fonts: woff2Files.length,
+  };
+}
+
+async function sampleCanvasNonBlank(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector('[data-testid="canvas-host"] canvas');
+    if (!canvas) {
+      return { ok: false, reason: 'canvas element missing' };
+    }
+    const width = canvas.width;
+    const height = canvas.height;
+    if (width <= 0 || height <= 0) {
+      return { ok: false, reason: `invalid dimensions ${width}x${height}` };
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { ok: false, reason: '2d context unavailable' };
+    }
+    const img = ctx.getImageData(0, 0, width, height).data;
+    const colors = new Set();
+    const stride = Math.max(1, Math.floor((width * height) / 4000));
+    for (let i = 0; i < width * height; i += stride) {
+      const idx = i * 4;
+      const r = img[idx];
+      const g = img[idx + 1];
+      const b = img[idx + 2];
+      const a = img[idx + 3];
+      colors.add(`${r},${g},${b},${a}`);
+      if (colors.size >= 8) break;
+    }
+    return {
+      ok: colors.size >= 3,
+      width,
+      height,
+      distinctSampledColors: colors.size,
+      reason: colors.size >= 3 ? 'ok' : `only ${colors.size} distinct color(s) sampled`,
+    };
+  });
+}
+
+async function run() {
+  const distAudit = auditDistOfflineAndRelativePaths();
+  console.log('[Audit] dist/ offline & relative paths:', JSON.stringify(distAudit));
+
+  assert(fs.existsSync(CHROME_PATH), `Chrome executable not found at ${CHROME_PATH}`);
+
+  const server = await preview({
+    root: projectRoot,
+    preview: {
+      port: 0,
+      strictPort: false,
+      host: '127.0.0.1',
+    },
+  });
+
+  let browser;
+  const consoleErrors = [];
+  const pageErrors = [];
+  const externalRequests = [];
+
+  try {
+    const resolved = server.resolvedUrls?.local?.[0];
+    const addr = server.httpServer?.address();
+    const baseUrl =
+      resolved ??
+      (typeof addr === 'object' && addr ? `http://127.0.0.1:${addr.port}/` : null);
+    assert(baseUrl, 'Failed to resolve Vite preview URL');
+    console.log(`[Preview] Serving dist/ at ${baseUrl}`);
+
+    browser = await chromium.launch({
+      executablePath: CHROME_PATH,
+      headless: true,
+    });
+
+    // ============================================================
+    // Desktop 1440x900 Verification
+    // ============================================================
+    const desktopCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await desktopCtx.newPage();
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        const loc = msg.location()?.url ?? '';
+        consoleErrors.push(`[desktop] ${msg.text()}${loc ? ` (${loc})` : ''}`);
+      }
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400) {
+        consoleErrors.push(`[desktop HTTP ${res.status()}] ${res.url()}`);
+      }
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(`[desktop] ${err.message}`);
+    });
+    page.on('request', (req) => {
+      const u = req.url();
+      if (
+        !u.startsWith('http://127.0.0.1:') &&
+        !u.startsWith('http://localhost:') &&
+        !u.startsWith('data:') &&
+        !u.startsWith('blob:')
+      ) {
+        externalRequests.push(u);
+      }
+    });
+
+    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.waitForTimeout(200);
+
+    const desktopReport = [];
+
+    for (const chId of CHAPTER_IDS) {
+      await page.click(`[data-chapter-id="${chId}"]`);
+      await page.waitForTimeout(180);
+
+      // Single-row topbar (desktop <= 68px)
+      const topbarH = await page.evaluate(() => document.querySelector('.topbar')?.getBoundingClientRect().height || 0);
+      assert(topbarH > 0 && topbarH <= 68, `[desktop ${chId}] Expected single-row topbar <= 68px, got ${topbarH}px`);
+
+      // Intuition + KaTeX AND Stage Dock presets must be visible above the fold at 1440x900
+      const foldCheck = await page.evaluate(() => {
+        const mathRect = document.querySelector('[data-testid="math-host"]')?.getBoundingClientRect();
+        const dockRect = document.querySelector('[data-testid="stage-dock"]')?.getBoundingClientRect();
+        return {
+          mathTop: mathRect ? Math.round(mathRect.top) : 9999,
+          dockBottom: dockRect ? Math.round(dockRect.bottom) : 9999,
+        };
+      });
+      assert(foldCheck.mathTop < 900, `[desktop ${chId}] KaTeX math-host pushed below fold (top=${foldCheck.mathTop})`);
+      assert(foldCheck.dockBottom <= 900, `[desktop ${chId}] Stage dock pushed below fold (bottom=${foldCheck.dockBottom})`);
+
+      // Verify canvas rendered non-blank
+      const canvasStats = await sampleCanvasNonBlank(page);
+      assert(
+        canvasStats.ok,
+        `[desktop ${chId}] Canvas non-blank check failed: ${canvasStats.reason}`
+      );
+
+      // Verify KaTeX rendered
+      const katexCount = await page.locator('[data-testid="math-host"] .katex').count();
+      assert(katexCount >= 1, `[desktop ${chId}] Expected >= 1 .katex node, got ${katexCount}`);
+
+      // Verify play-demo button clicks cleanly
+      const playBtn = page.locator('[data-testid="play-demo"]');
+      if (await playBtn.isVisible()) {
+        await playBtn.click();
+        await page.waitForTimeout(80);
+      }
+
+      // Verify no horizontal overflow
+      const overflowDark = await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      );
+      assert(overflowDark, `[desktop ${chId}] Horizontal overflow detected in dark theme`);
+
+      // Click presets (at least 2nd and last preset)
+      const presetLoc = page.locator('[data-preset-id]');
+      const presetCount = await presetLoc.count();
+      assert(presetCount >= 3, `[desktop ${chId}] Expected >= 3 presets, got ${presetCount}`);
+      await presetLoc.nth(1).click();
+      await page.waitForTimeout(120);
+      await presetLoc.nth(presetCount - 1).click();
+      await page.waitForTimeout(120);
+
+      const canvasAfterPreset = await sampleCanvasNonBlank(page);
+      assert(
+        canvasAfterPreset.ok,
+        `[desktop ${chId}] Canvas blank after preset: ${canvasAfterPreset.reason}`
+      );
+
+      // Verify controls tab has ZERO visible empty zombie .ctrl-section boxes
+      await page.click('[data-inspector-tab="controls"]');
+      await page.waitForTimeout(60);
+      const zombieSections = await page.evaluate(() => {
+        const secs = Array.from(document.querySelectorAll('[data-testid="controls-host"] .ctrl-section'));
+        const bad = [];
+        for (const s of secs) {
+          const st = window.getComputedStyle(s);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const body = s.querySelector('.ctrl-section-body');
+          const bh = body ? body.getBoundingClientRect().height : 0;
+          if (!body || bh < 4 || body.children.length === 0) {
+            bad.push(s.querySelector('.ctrl-section-title')?.textContent?.trim() || 'unnamed');
+          }
+        }
+        return bad;
+      });
+      assert(zombieSections.length === 0, `[desktop ${chId}] Empty zombie control section(s): ${zombieSections.join(', ')}`);
+
+      // Switch to challenges tab, click first challenge, verify badge updates, then exit
+      await page.click('[data-inspector-tab="challenges"]');
+      await page.waitForTimeout(60);
+      const challengeLoc = page.locator('[data-challenge-id]');
+      const challengeCount = await challengeLoc.count();
+      assert(
+        challengeCount >= 2,
+        `[desktop ${chId}] Expected >= 2 challenges, got ${challengeCount}`
+      );
+      await challengeLoc.first().click();
+      await page.waitForTimeout(100);
+      const badgeText = await page
+        .locator('[data-testid="challenges-panel"] .challenge-badge')
+        .textContent();
+      assert(
+        badgeText?.trim() === '进行中',
+        `[desktop ${chId}] Expected challenge badge '进行中', got '${badgeText}'`
+      );
+      await challengeLoc.first().click(); // toggle exit
+      await page.waitForTimeout(80);
+
+      // Switch back to intuition tab
+      await page.click('[data-inspector-tab="intuition"]');
+
+      desktopReport.push({
+        id: chId,
+        canvas: `${canvasStats.width}x${canvasStats.height}`,
+        colors: canvasStats.distinctSampledColors,
+        katexCount,
+        presets: presetCount,
+        challenges: challengeCount,
+      });
+    }
+
+    // Theme toggle dark -> light -> dark + overflow check
+    const initialTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    assert(initialTheme === 'dark', `Expected initial theme 'dark', got '${initialTheme}'`);
+
+    await page.click('[data-testid="theme-toggle"]');
+    await page.waitForTimeout(150);
+    const lightTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    assert(lightTheme === 'light', `Expected toggled theme 'light', got '${lightTheme}'`);
+    const overflowLight = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    assert(overflowLight, '[desktop] Horizontal overflow detected in light theme');
+
+    // Export PNG test (listen for download)
+    const downloadPromise = page.waitForEvent('download', { timeout: 5000 });
+    await page.click('[data-testid="export-png"]');
+    const download = await downloadPromise;
+    assert(
+      download.suggestedFilename().endsWith('.png'),
+      `Unexpected export filename: ${download.suggestedFilename()}`
+    );
+
+    await page.click('[data-testid="theme-toggle"]');
+    await page.waitForTimeout(100);
+    const restoredTheme = await page.evaluate(() => document.documentElement.dataset.theme);
+    assert(restoredTheme === 'dark', `Expected restored theme 'dark', got '${restoredTheme}'`);
+
+    await desktopCtx.close();
+
+    // ============================================================
+    // Mobile 390x844 Verification
+    // ============================================================
+    const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const mPage = await mobileCtx.newPage();
+
+    mPage.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        const loc = msg.location()?.url ?? '';
+        consoleErrors.push(`[mobile] ${msg.text()}${loc ? ` (${loc})` : ''}`);
+      }
+    });
+    mPage.on('response', (res) => {
+      if (res.status() >= 400) {
+        consoleErrors.push(`[mobile HTTP ${res.status()}] ${res.url()}`);
+      }
+    });
+    mPage.on('pageerror', (err) => {
+      pageErrors.push(`[mobile] ${err.message}`);
+    });
+    mPage.on('request', (req) => {
+      const u = req.url();
+      if (
+        !u.startsWith('http://127.0.0.1:') &&
+        !u.startsWith('http://localhost:') &&
+        !u.startsWith('data:') &&
+        !u.startsWith('blob:')
+      ) {
+        externalRequests.push(u);
+      }
+    });
+
+    await mPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await mPage.waitForTimeout(200);
+
+    const mobileReport = [];
+    for (const chId of CHAPTER_IDS) {
+      await mPage.click(`[data-chapter-id="${chId}"]`);
+      await mPage.waitForTimeout(150);
+
+      const dims = await mPage.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        canvasCount: document.querySelectorAll('[data-testid="canvas-host"] canvas').length,
+        katexCount: document.querySelectorAll('[data-testid="math-host"] .katex').length,
+      }));
+      assert(
+        dims.scrollWidth <= dims.innerWidth,
+        `[mobile ${chId}] Horizontal overflow: scrollWidth=${dims.scrollWidth} > innerWidth=${dims.innerWidth}`
+      );
+      assert(dims.canvasCount >= 1, `[mobile ${chId}] Missing canvas`);
+      assert(dims.katexCount >= 1, `[mobile ${chId}] Missing KaTeX nodes`);
+
+      mobileReport.push({
+        id: chId,
+        scrollWidth: dims.scrollWidth,
+        innerWidth: dims.innerWidth,
+        katexCount: dims.katexCount,
+      });
+    }
+
+    // Trigger preset, challenge, and theme toggle on mobile
+    await mPage.locator('[data-preset-id]').first().click();
+    await mPage.click('[data-inspector-tab="challenges"]');
+    await mPage.locator('[data-challenge-id]').first().click();
+    await mPage.click('[data-testid="theme-toggle"]');
+    await mPage.waitForTimeout(120);
+    const mobileLightOverflow = await mPage.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    assert(mobileLightOverflow, '[mobile] Horizontal overflow in light theme');
+
+    await mobileCtx.close();
+
+    console.log('[Desktop 1440x900] All 8 chapters verified:', JSON.stringify(desktopReport));
+    console.log('[Mobile 390x844] All 8 chapters verified:', JSON.stringify(mobileReport));
+
+    assert(consoleErrors.length === 0, `Console errors detected:\n${consoleErrors.join('\n')}`);
+    assert(pageErrors.length === 0, `Page errors detected:\n${pageErrors.join('\n')}`);
+    assert(
+      externalRequests.length === 0,
+      `External non-localhost requests detected:\n${externalRequests.join('\n')}`
+    );
+
+    console.log('[Summary] 0 console.error, 0 pageerror, 0 external requests, 0 overflow.');
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
+    await server.close();
+  }
+}
+
+run().catch((err) => {
+  console.error('[E2E FAILED]', err);
+  process.exitCode = 1;
+});

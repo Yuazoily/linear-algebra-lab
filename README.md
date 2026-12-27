@@ -3,6 +3,8 @@
 > **An interactive, zero-CDN, pure-TypeScript 2D/3D linear algebra laboratory inspired by 3Blue1Brown's *Essence of Linear Algebra*.**  
 > **受 3Blue1Brown《线性代数的本质》启发构建的纯客户端 2D/3D 交互式线性代数几何直觉实验室（零后端、零外部 CDN 依赖）。**
 
+**Live Demo · 在线体验**：https://linear-algebra-lab-e5b.pages.dev/
+
 ---
 
 ## Highlights · 项目亮点

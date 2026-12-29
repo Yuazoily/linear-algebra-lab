@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#0d1117"/>
+  <!-- Subtle basis parallelogram with inner grid -->
+  <path d="M112 384 L224 128 L400 128 L288 384 Z" fill="#58c4dd" fill-opacity="0.08" stroke="#8b949e" stroke-width="20" stroke-linejoin="round" stroke-opacity="0.58"/>
+  <path d="M168 256 L344 256 M200 384 L312 128" stroke="#8b949e" stroke-width="10" stroke-linecap="round" stroke-opacity="0.28"/>
+  <!-- Primary cyan vector -->
+  <path d="M112 384 L368 320" stroke="#58c4dd" stroke-width="34" stroke-linecap="round"/>
+  <!-- Secondary amber vector -->
+  <path d="M112 384 L224 128" stroke="#f7b731" stroke-width="34" stroke-linecap="round"/>
+  <!-- Origin anchor -->
+  <circle cx="112" cy="384" r="18" fill="#e6edf3"/>
+</svg>

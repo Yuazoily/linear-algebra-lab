@@ -13,11 +13,19 @@ import {
   rrefWithSteps,
   vecSub,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asFiniteNumber,
+  asInt,
+  asMatrix,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   ThemeMode,
   Vec2,
@@ -41,6 +49,7 @@ interface Ch2State {
   displayAB: Mat;
   displayBA: Mat;
   viewMode: ViewMode;
+  morphT: number;
   showOriginalGrid: boolean;
   showUnitSquare: boolean;
   elemStep: number;
@@ -188,6 +197,7 @@ export const ch2Matrices: ChapterModule = {
       displayAB: matIdentity(2),
       displayBA: matIdentity(2),
       viewMode: 'single',
+      morphT: 1,
       showOriginalGrid: true,
       showUnitSquare: true,
       elemStep: 0,
@@ -223,6 +233,8 @@ export const ch2Matrices: ChapterModule = {
           state.elemStep = decomp.factors.length;
           state.displayA = elemPartialProduct(decomp.factors, decomp.rrefU, state.elemStep);
         } else {
+          state.morphT = 1;
+          morphSlider.setValue(1);
           state.displayA = matClone(state.A);
           state.displayAB = matMul(state.A, state.B);
           state.displayBA = matMul(state.B, state.A);
@@ -241,6 +253,7 @@ export const ch2Matrices: ChapterModule = {
       format: (v) => v.toFixed(2),
       onChange: (t) => {
         animator.cancel();
+        state.morphT = t;
         state.displayA = lerpMat(matIdentity(2), state.A, t);
         if (state.viewMode === 'ab-ba') {
           state.displayAB = lerpMat(matIdentity(2), matMul(state.A, state.B), t);
@@ -250,7 +263,7 @@ export const ch2Matrices: ChapterModule = {
       },
     });
 
-    ctx.ui.createToggle(modeSec, {
+    const toggleOrigGrid = ctx.ui.createToggle(modeSec, {
       label: '对照原始坐标系 (I 虚线)',
       checked: state.showOriginalGrid,
       onChange: (c) => {
@@ -259,7 +272,7 @@ export const ch2Matrices: ChapterModule = {
       },
     });
 
-    ctx.ui.createToggle(modeSec, {
+    const toggleUnitSquare = ctx.ui.createToggle(modeSec, {
       label: '高亮单位正方形像',
       checked: state.showUnitSquare,
       onChange: (c) => {
@@ -278,6 +291,8 @@ export const ch2Matrices: ChapterModule = {
       onChange: (M) => {
         animator.cancel();
         state.A = matClone(M);
+        state.morphT = 1;
+        morphSlider.setValue(1);
         state.displayA = matClone(M);
         state.displayAB = matMul(state.A, state.B);
         state.displayBA = matMul(state.B, state.A);
@@ -300,6 +315,10 @@ export const ch2Matrices: ChapterModule = {
       onChange: (M) => {
         animator.cancel();
         state.B = matClone(M);
+        if (state.viewMode === 'ab-ba') {
+          state.morphT = 1;
+          morphSlider.setValue(1);
+        }
         state.displayAB = matMul(state.A, state.B);
         state.displayBA = matMul(state.B, state.A);
         renderAll();
@@ -320,7 +339,7 @@ export const ch2Matrices: ChapterModule = {
           animateMatrix(matIdentity(2), state.A, 950, () => {
             state.statusNote = '';
             renderAll();
-          });
+          }, [0, 1]);
         },
       },
       {
@@ -341,7 +360,7 @@ export const ch2Matrices: ChapterModule = {
           animateMatrix(state.A, matIdentity(2), 1000, () => {
             state.statusNote = '已通过 A⁻¹ 复原至单位矩阵 I（A⁻¹A = I）';
             renderMathPanel();
-          });
+          }, [1, 0]);
         },
       },
       {
@@ -357,6 +376,8 @@ export const ch2Matrices: ChapterModule = {
         onClick: () => {
           animator.cancel();
           state.A = matIdentity(2);
+          state.morphT = 1;
+          morphSlider.setValue(1);
           state.displayA = matIdentity(2);
           state.statusNote = '';
           matAInput.setMatrix(state.A);
@@ -418,7 +439,8 @@ export const ch2Matrices: ChapterModule = {
       from: Mat,
       to: Mat,
       durationMs: number,
-      onDone?: () => void
+      onDone?: () => void,
+      morphRange?: [number, number]
     ): void {
       const start = matClone(from);
       const end = matClone(to);
@@ -427,10 +449,18 @@ export const ch2Matrices: ChapterModule = {
         (t) => {
           const e = easeInOutCubic(t);
           state.displayA = lerpMat(start, end, e);
+          if (morphRange) {
+            state.morphT = morphRange[0] + (morphRange[1] - morphRange[0]) * e;
+            morphSlider.setValue(state.morphT);
+          }
           renderScene();
         },
         () => {
           state.displayA = matClone(end);
+          if (morphRange) {
+            state.morphT = morphRange[1];
+            morphSlider.setValue(state.morphT);
+          }
           renderAll();
           onDone?.();
         }
@@ -450,6 +480,8 @@ export const ch2Matrices: ChapterModule = {
       animator.tween(
         1800,
         (p) => {
+          state.morphT = p;
+          morphSlider.setValue(p);
           if (p <= 0.5) {
             const e = easeInOutCubic(p * 2);
             state.displayAB = lerpMat(I, state.B, e);
@@ -464,6 +496,8 @@ export const ch2Matrices: ChapterModule = {
           renderScene();
         },
         () => {
+          state.morphT = 1;
+          morphSlider.setValue(1);
           state.displayAB = AB;
           state.displayBA = BA;
           const diff = matMaxAbsDiff(AB, BA);
@@ -613,6 +647,8 @@ export const ch2Matrices: ChapterModule = {
         state.A[1][colIdx] = clampedY;
         state.statusNote = '矩阵 B 接近奇异，改为直接更新矩阵 A 对应列';
       }
+      state.morphT = 1;
+      morphSlider.setValue(1);
       state.displayA = matClone(state.A);
       state.displayAB = matMul(state.A, state.B);
       state.displayBA = matMul(state.B, state.A);
@@ -642,6 +678,8 @@ export const ch2Matrices: ChapterModule = {
         state.B[1][colIdx] = clampedY;
         state.statusNote = '矩阵 A 接近奇异，改为直接更新矩阵 B 对应列';
       }
+      state.morphT = 1;
+      morphSlider.setValue(1);
       state.displayAB = matMul(state.A, state.B);
       state.displayBA = matMul(state.B, state.A);
       matBInput.setMatrix(state.B);
@@ -769,6 +807,8 @@ export const ch2Matrices: ChapterModule = {
             animator.cancel();
             state.A[0][0] = clampVal(p[0], -4, 4);
             state.A[1][0] = clampVal(p[1], -4, 4);
+            state.morphT = 1;
+            morphSlider.setValue(1);
             state.displayA = matClone(state.A);
             state.displayAB = matMul(state.A, state.B);
             state.displayBA = matMul(state.B, state.A);
@@ -791,6 +831,8 @@ export const ch2Matrices: ChapterModule = {
             animator.cancel();
             state.A[0][1] = clampVal(p[0], -4, 4);
             state.A[1][1] = clampVal(p[1], -4, 4);
+            state.morphT = 1;
+            morphSlider.setValue(1);
             state.displayA = matClone(state.A);
             state.displayAB = matMul(state.A, state.B);
             state.displayBA = matMul(state.B, state.A);
@@ -946,8 +988,10 @@ export const ch2Matrices: ChapterModule = {
         matBInput.setMatrix(state.B);
         state.displayAB = matMul(state.A, state.B);
         state.displayBA = matMul(state.B, state.A);
+        state.morphT = 1;
+        morphSlider.setValue(1);
         renderAll();
-        animateMatrix(matIdentity(2), state.A, 700);
+        animateMatrix(matIdentity(2), state.A, 700, undefined, [0, 1]);
         emitChallengeUpdate();
       },
 
@@ -968,6 +1012,8 @@ export const ch2Matrices: ChapterModule = {
             [0, 1],
           ];
         }
+        state.morphT = 1;
+        morphSlider.setValue(1);
         state.displayA = matClone(state.A);
         matAInput.setMatrix(state.A);
         renderAll();
@@ -976,6 +1022,65 @@ export const ch2Matrices: ChapterModule = {
 
       getChallengeValidation() {
         return validateChallenge(state.activeChallengeId);
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          viewMode: state.viewMode,
+          A: matClone(state.A),
+          B: matClone(state.B),
+          morphT: state.morphT,
+          showOriginalGrid: state.showOriginalGrid,
+          showUnitSquare: state.showUnitSquare,
+          elemStep: state.elemStep,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        if (!raw || typeof raw !== 'object') return;
+        animator.cancel();
+        state.viewMode = asEnum(
+          raw.viewMode,
+          ['single', 'ab-ba', 'elementary'] as const,
+          state.viewMode
+        );
+        state.A = asMatrix(raw.A, 2, 2, state.A, -6, 6);
+        state.B = asMatrix(raw.B, 2, 2, state.B, -6, 6);
+        state.morphT = asFiniteNumber(raw.morphT, state.morphT, 0, 1);
+        state.showOriginalGrid = asBoolean(raw.showOriginalGrid, state.showOriginalGrid);
+        state.showUnitSquare = asBoolean(raw.showUnitSquare, state.showUnitSquare);
+        state.statusNote = '';
+
+        const decomp = computeElementaryDecomposition(state.A);
+        const clampedFallbackStep = Math.max(0, Math.min(decomp.factors.length, state.elemStep));
+        state.elemStep = asInt(raw.elemStep, clampedFallbackStep, 0, decomp.factors.length);
+
+        const I = matIdentity(2);
+        const AB = matMul(state.A, state.B);
+        const BA = matMul(state.B, state.A);
+        if (state.viewMode === 'elementary') {
+          state.displayA = elemPartialProduct(decomp.factors, decomp.rrefU, state.elemStep);
+          state.displayAB = AB;
+          state.displayBA = BA;
+        } else if (state.viewMode === 'ab-ba') {
+          state.displayA = lerpMat(I, state.A, state.morphT);
+          state.displayAB = lerpMat(I, AB, state.morphT);
+          state.displayBA = lerpMat(I, BA, state.morphT);
+        } else {
+          state.displayA = lerpMat(I, state.A, state.morphT);
+          state.displayAB = AB;
+          state.displayBA = BA;
+        }
+
+        modeSeg.setValue(state.viewMode);
+        morphSlider.setValue(state.morphT);
+        toggleOrigGrid.setChecked(state.showOriginalGrid);
+        toggleUnitSquare.setChecked(state.showUnitSquare);
+        matAInput.setMatrix(state.A);
+        matBInput.setMatrix(state.B);
+        syncVisibility();
+        renderAll();
+        emitChallengeUpdate();
       },
 
       setTheme(nextTheme: ThemeMode) {
@@ -999,8 +1104,9 @@ export const ch2Matrices: ChapterModule = {
         } else if (state.viewMode === 'elementary') {
           playElementarySequence();
         } else {
+          state.morphT = 1;
           morphSlider.setValue(1);
-          animateMatrix(matIdentity(2), state.A, 1100);
+          animateMatrix(matIdentity(2), state.A, 1100, undefined, [0, 1]);
         }
       },
 

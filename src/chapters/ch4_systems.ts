@@ -9,11 +9,18 @@ import {
   vecScale,
   vecSub,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asInt,
+  asMatrix,
+  asNumberVector,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   RrefResult,
   ThemeMode,
@@ -980,6 +987,57 @@ export const ch4Systems: ChapterModule = {
 
       getChallengeValidation() {
         return validateChallenge(state.activeChallengeId);
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          dim: state.dim,
+          A: matClone(state.A),
+          b: [...state.b],
+          stepIndex: state.stepIndex,
+          showSubspaces: state.showSubspaces,
+          showPlanesOrLines: state.showPlanesOrLines,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        if (!raw || typeof raw !== 'object') return;
+        animator.cancel();
+        const prevDim = state.dim;
+        const nextDim: 2 | 3 = raw.dim === 2 || raw.dim === 3 ? raw.dim : state.dim;
+        state.dim = nextDim;
+        const fallbackA: Mat =
+          state.A.length === nextDim && state.A[0]?.length === nextDim
+            ? state.A
+            : nextDim === 2
+              ? [
+                  [2, 1],
+                  [1, -1],
+                ]
+              : [
+                  [1, 1, 1],
+                  [2, -1, 1],
+                  [1, 2, -1],
+                ];
+        const fallbackB: VecN =
+          state.b.length === nextDim
+            ? state.b
+            : nextDim === 2
+              ? [4, 1]
+              : [2, -1, 6];
+        state.A = asMatrix(raw.A, nextDim, nextDim, fallbackA, -6, 6);
+        state.b = asNumberVector(raw.b, nextDim, fallbackB, -8, 8);
+        state.showSubspaces = asBoolean(raw.showSubspaces, state.showSubspaces);
+        state.showPlanesOrLines = asBoolean(raw.showPlanesOrLines, state.showPlanesOrLines);
+        recomputeRref(false);
+        const maxStep = Math.max(0, rrefRes.steps.length - 1);
+        state.stepIndex = asInt(raw.stepIndex, state.stepIndex, 0, maxStep);
+        if (state.dim !== prevDim) {
+          rebuildScene();
+        }
+        syncInputs();
+        renderAll();
+        emitChallengeUpdate();
       },
 
       setTheme(nextTheme: ThemeMode) {

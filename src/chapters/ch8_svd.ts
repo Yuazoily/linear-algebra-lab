@@ -9,11 +9,20 @@ import {
   svd,
   svd2x2,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asFiniteNumber,
+  asInt,
+  asMatrix,
+  asPointList2D,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   LowRankApproxResult,
   Mat,
   SvdResult,
@@ -233,6 +242,7 @@ export const ch8Svd: ChapterModule = {
     let stepSlider: { setValue(v: number): void } | null = null;
     let imgSeg: { setValue(v: string): void } | null = null;
     let rankSlider: { setValue(v: number): void } | null = null;
+    let pcaProjToggle: { setChecked(c: boolean): void } | null = null;
 
     function getCompressionData(): {
       imgMat: Mat;
@@ -880,7 +890,7 @@ export const ch8Svd: ChapterModule = {
 
     // PCA tab controls
     pcaWrap = ctx.ui.createSection(ctx.controlsHost, '二维点云 PCA 控制');
-    ctx.ui.createToggle(pcaWrap, {
+    pcaProjToggle = ctx.ui.createToggle(pcaWrap, {
       label: '显示向 PC₁ 的正交投影降维线',
       checked: showPcaProj,
       onChange: (checked) => {
@@ -978,6 +988,41 @@ export const ch8Svd: ChapterModule = {
 
       getChallengeValidation(): ChallengeValidation | null {
         return validateChallenge();
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          tab,
+          matrix: matClone(matrix),
+          svdStepProgress,
+          imageKey,
+          rankK,
+          pcaPoints: clonePts(pcaPoints),
+          showPcaProj,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        animator.cancel();
+        if (!raw || typeof raw !== 'object') return;
+
+        tab = asEnum(raw.tab, ['geom', 'compress', 'pca'] as const, tab);
+        matrix = asMatrix(raw.matrix, 2, 2, matrix, -4, 4);
+        svdStepProgress = asFiniteNumber(raw.svdStepProgress, svdStepProgress, 0, 3);
+        imageKey = asEnum(raw.imageKey, ['letterA', 'target', 'wave'] as const, imageKey);
+        rankK = asInt(raw.rankK, rankK, 1, 32);
+        pcaPoints = asPointList2D(raw.pcaPoints, 3, 20, pcaPoints, -5.5, 5.5, -4.2, 4.2);
+        showPcaProj = asBoolean(raw.showPcaProj, showPcaProj);
+
+        tabSeg?.setValue(tab);
+        matInput?.setMatrix(matClone(matrix));
+        stepSlider?.setValue(Number(svdStepProgress.toFixed(2)));
+        imgSeg?.setValue(imageKey);
+        rankSlider?.setValue(rankK);
+        pcaProjToggle?.setChecked(showPcaProj);
+        syncTabUI();
+        renderAll();
+        notifyChallenge();
       },
 
       setTheme(nextTheme: ThemeMode): void {

@@ -7,11 +7,18 @@ import {
   vecScale,
   vecSub,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asFiniteNumber,
+  asNumberVector,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   ThemeMode,
   Vec2,
   Vec3,
@@ -734,6 +741,41 @@ export const ch1Vectors: ChapterModule = {
 
       getChallengeValidation() {
         return validateChallenge(state.activeChallengeId);
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          mode: state.mode,
+          v1: [...state.v1],
+          v2: [...state.v2],
+          v3: [...state.v3],
+          c1: state.c1,
+          c2: state.c2,
+          c3: state.c3,
+          showSpan: state.showSpan,
+          showComponents: state.showComponents,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        if (!raw || typeof raw !== 'object') return;
+        animator.cancel();
+        const prevMode = state.mode;
+        state.mode = asEnum(raw.mode, ['2d', '3d'] as const, state.mode);
+        state.v1 = asNumberVector(raw.v1, 3, state.v1, -5, 5) as Vec3;
+        state.v2 = asNumberVector(raw.v2, 3, state.v2, -5, 5) as Vec3;
+        state.v3 = asNumberVector(raw.v3, 3, state.v3, -5, 5) as Vec3;
+        state.c1 = asFiniteNumber(raw.c1, state.c1, -3, 3);
+        state.c2 = asFiniteNumber(raw.c2, state.c2, -3, 3);
+        state.c3 = asFiniteNumber(raw.c3, state.c3, -3, 3);
+        state.showSpan = asBoolean(raw.showSpan, state.showSpan);
+        state.showComponents = asBoolean(raw.showComponents, state.showComponents);
+        if (state.mode !== prevMode) {
+          rebuildScene();
+        }
+        syncControlsFromState();
+        renderAll();
+        emitChallengeUpdate();
       },
 
       setTheme(nextTheme: ThemeMode) {

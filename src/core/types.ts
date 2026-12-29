@@ -4,6 +4,8 @@ export type VecN = number[];
 export type Mat = number[][]; // row-major m x n: A[row][col]
 
 export type ThemeMode = 'dark' | 'light';
+export type LocaleMode = 'zh' | 'en';
+export type ChapterShareState = Record<string, unknown>;
 
 export type RowOpKind = 'init' | 'swap' | 'scale' | 'eliminate';
 
@@ -230,6 +232,7 @@ export interface ChapterMountContext {
   controlsHost: HTMLElement;    // left/bottom interactive parameter & playback controls
   mathHost: HTMLElement;        // KaTeX live derivation & formula output
   theme: ThemeMode;
+  locale?: LocaleMode;
   ui: ChapterUIHelpers;
   onChallengeUpdate(status: {
     activeChallengeId: string | null;
@@ -241,7 +244,10 @@ export interface ChapterInstance {
   applyPreset(presetId: string): void;
   startChallenge(challengeId: string | null): void; // resets to deterministic non-passing initial state and immediately calls ctx.onChallengeUpdate(...)
   getChallengeValidation(): ChallengeValidation | null;
+  getShareState?(): ChapterShareState;
+  applyShareState?(state: ChapterShareState): void;
   setTheme(theme: ThemeMode): void;
+  setLocale?(locale: LocaleMode): void;
   exportPNG(filename?: string): void; // sole PNG export contract; top bar invokes activeChapter.exportPNG(...)
   playDemo?(): void;
   resize(): void;

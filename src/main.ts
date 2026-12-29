@@ -7,3 +7,12 @@ const root = document.getElementById('app');
 if (root) {
   mountApp(root, [...PART1_CHAPTERS, ...PART2_CHAPTERS]);
 }
+
+if (
+  'serviceWorker' in navigator &&
+  (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  });
+}

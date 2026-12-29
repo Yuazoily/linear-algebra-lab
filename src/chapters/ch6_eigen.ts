@@ -7,11 +7,18 @@ import {
   matVecMul,
   norm,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asFiniteNumber,
+  asMatrix,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   ThemeMode,
   Vec2,
@@ -859,6 +866,51 @@ export const ch6Eigen: ChapterModule = {
 
       getChallengeValidation(): ChallengeValidation | null {
         return validateChallenge();
+      },
+
+      getShareState(): ChapterShareState {
+        const rawDeg = ((theta * 180) / Math.PI) % 360;
+        const normDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+        return {
+          viewMode,
+          matrix: matClone(matrix),
+          thetaDeg: Number(normDeg.toFixed(1)),
+          pureRotEnabled,
+          rotPhiDeg,
+          diagProgress,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        animator.cancel();
+        stopAutoSweep();
+        if (!raw || typeof raw !== 'object') return;
+
+        viewMode = asEnum(raw.viewMode, ['radar', 'diag'] as const, viewMode);
+        const nextMatrix = asMatrix(raw.matrix, 2, 2, matrix, -5, 5);
+        const curRawDeg = ((theta * 180) / Math.PI) % 360;
+        const curThetaDeg = curRawDeg < 0 ? curRawDeg + 360 : curRawDeg;
+        const thetaDeg = asFiniteNumber(raw.thetaDeg, curThetaDeg, 0, 360);
+        theta = (thetaDeg * Math.PI) / 180;
+        pureRotEnabled = asBoolean(raw.pureRotEnabled, pureRotEnabled);
+        rotPhiDeg = asFiniteNumber(raw.rotPhiDeg, rotPhiDeg, 0, 360);
+        diagProgress = asFiniteNumber(raw.diagProgress, diagProgress, 0, 3);
+
+        if (pureRotEnabled) {
+          setPureRotation(rotPhiDeg);
+        } else {
+          matrix = nextMatrix;
+          matInput?.setMatrix(matClone(matrix));
+        }
+
+        viewSeg?.setValue(viewMode);
+        rotToggle?.setChecked(pureRotEnabled);
+        rotSlider?.setValue(rotPhiDeg);
+        thetaSlider?.setValue(Number(thetaDeg.toFixed(1)));
+        diagSlider?.setValue(Number(diagProgress.toFixed(2)));
+        syncViewModeUI();
+        renderAll();
+        notifyChallenge();
       },
 
       setTheme(nextTheme: ThemeMode): void {

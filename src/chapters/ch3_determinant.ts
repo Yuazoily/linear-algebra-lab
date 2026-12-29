@@ -6,11 +6,17 @@ import {
   rank,
   vecScale,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asMatrix,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   ThemeMode,
   Vec2,
@@ -600,6 +606,29 @@ export const ch3Determinant: ChapterModule = {
 
       getChallengeValidation() {
         return validateChallenge(state.activeChallengeId);
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          mode: state.mode,
+          mat3: matClone(state.mat3),
+          showOrientationArc: state.showOrientationArc,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        if (!raw || typeof raw !== 'object') return;
+        animator.cancel();
+        const prevMode = state.mode;
+        state.mode = asEnum(raw.mode, ['2d', '3d'] as const, state.mode);
+        state.mat3 = asMatrix(raw.mat3, 3, 3, state.mat3, -4.5, 4.5);
+        state.showOrientationArc = asBoolean(raw.showOrientationArc, state.showOrientationArc);
+        if (state.mode !== prevMode) {
+          rebuildScene();
+        }
+        syncMatrixInput();
+        renderAll();
+        emitChallengeUpdate();
       },
 
       setTheme(nextTheme: ThemeMode) {

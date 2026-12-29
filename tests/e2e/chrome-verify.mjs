@@ -40,10 +40,37 @@ function auditDistOfflineAndRelativePaths() {
     }
   }
 
+  const requiredPwaFiles = ['manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'sw.js'];
+  for (const f of requiredPwaFiles) {
+    assert(fs.existsSync(path.join(distDir, f)), `Missing PWA file in dist/: ${f}`);
+  }
+
+  const manifestRaw = fs.readFileSync(path.join(distDir, 'manifest.webmanifest'), 'utf8');
+  assert(!/https?:\/\//i.test(manifestRaw), 'dist/manifest.webmanifest contains external http(s):// URL');
+  const manifest = JSON.parse(manifestRaw);
+  assert(manifest.start_url === './' && manifest.scope === './', 'manifest must use relative ./ start_url and scope');
+  for (const icon of manifest.icons ?? []) {
+    const iconRel = String(icon.src || '').replace(/^\.\//, '');
+    assert(fs.existsSync(path.join(distDir, iconRel)), `Missing manifest icon file: ${icon.src}`);
+  }
+
+  const swRaw = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
+  assert(!/https?:\/\//i.test(swRaw), 'dist/sw.js contains external http(s):// URL');
+  const precacheMatch = swRaw.match(/const\s+PRECACHE_URLS\s*=\s*(\[[\s\S]*?\]);/);
+  assert(precacheMatch, 'Missing PRECACHE_URLS array in dist/sw.js');
+  const precacheList = JSON.parse(precacheMatch[1]);
+  assert(Array.isArray(precacheList) && precacheList.length >= 6, 'PRECACHE_URLS too small');
+  for (const entry of precacheList) {
+    assert(String(entry).startsWith('./'), `Precache entry must be relative ./ path: ${entry}`);
+    const rel = entry === './' ? 'index.html' : entry.slice(2);
+    assert(fs.existsSync(path.join(distDir, rel)), `Missing precached file in dist/: ${entry}`);
+  }
+
   return {
     indexUsesRelativePaths: true,
     cssBundles: cssFiles.length,
     bundledWoff2Fonts: woff2Files.length,
+    precacheEntries: precacheList.length,
   };
 }
 
@@ -294,6 +321,142 @@ async function run() {
     const restoredTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     assert(restoredTheme === 'dark', `Expected restored theme 'dark', got '${restoredTheme}'`);
 
+    // ============================================================
+    // Upgrade 1: URL Share State Deep Link & Malformed Fallback
+    // ============================================================
+    await page.click('[data-chapter-id="ch2"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-preset-id="horiz-shear"]');
+    await page.waitForTimeout(200);
+    await page.click('[data-testid="copy-share-link"]');
+    await page.waitForTimeout(150);
+    const shareHash = await page.evaluate(() => window.location.hash);
+    assert(shareHash.startsWith('#ch2?s='), `Expected share hash '#ch2?s=...', got '${shareHash}'`);
+    const toastVisible = await page.locator('[data-testid="toast"]').isVisible();
+    assert(toastVisible, 'Expected toast notification after clicking copy-share-link');
+
+    // Open copied deep link in a fresh page
+    const sharePage = await desktopCtx.newPage();
+    sharePage.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(`[share] ${msg.text()}`);
+    });
+    sharePage.on('pageerror', (err) => pageErrors.push(`[share] ${err.message}`));
+    await sharePage.goto(`${baseUrl}${shareHash}`, { waitUntil: 'networkidle' });
+    await sharePage.waitForTimeout(250);
+    const shareTitle = await sharePage.locator('.chapter-title').textContent();
+    assert(shareTitle?.includes('矩阵与线性变换'), `Deep link did not restore ch2, got '${shareTitle}'`);
+
+    // Verify malformed share parameter falls back silently without errors
+    await sharePage.goto(`${baseUrl}#ch3?s=!!!invalid_base64!!!`, { waitUntil: 'networkidle' });
+    await sharePage.waitForTimeout(200);
+    const fallbackTitle = await sharePage.locator('.chapter-title').textContent();
+    assert(fallbackTitle?.includes('行列式与秩'), `Malformed share link failed fallback to ch3, got '${fallbackTitle}'`);
+    await sharePage.close();
+
+    // ============================================================
+    // Upgrade 2: Challenge Progress Persistence & Overview Modal
+    // ============================================================
+    await page.click('[data-chapter-id="ch1"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-inspector-tab="challenges"]');
+    await page.locator('[data-challenge-id="target-combo"]').click();
+    await page.waitForTimeout(120);
+    // Switch to Controls and set c1=3, c2=2 to solve target-combo
+    await page.click('[data-inspector-tab="controls"]');
+    await page.waitForTimeout(100);
+    await page.evaluate(() => {
+      const labels = Array.from(document.querySelectorAll('[data-testid="controls-host"] label'));
+      const setRange = (substr, val) => {
+        const lbl = labels.find((l) => l.textContent && l.textContent.includes(substr));
+        const input = lbl ? document.getElementById(lbl.htmlFor) : null;
+        if (!input) throw new Error('Missing slider ' + substr);
+        input.value = String(val);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      setRange('系数 c₁', 3);
+      setRange('系数 c₂', 2);
+    });
+    await page.waitForTimeout(150);
+    const progText = (await page.locator('[data-testid="progress-badge"]').textContent())?.trim();
+    assert(progText === '1 / 24', `Expected progress badge '1 / 24', got '${progText}'`);
+
+    // Reload and confirm localStorage persistence
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(200);
+    const progAfterReload = (await page.locator('[data-testid="progress-badge"]').textContent())?.trim();
+    assert(progAfterReload === '1 / 24', `Expected persisted progress '1 / 24' after reload, got '${progAfterReload}'`);
+
+    // Open modal, cancel reset, then confirm reset
+    await page.click('[data-testid="progress-badge"]');
+    await page.waitForTimeout(100);
+    assert(await page.locator('[data-testid="progress-modal"]').isVisible(), 'Progress modal should be visible');
+    await page.click('[data-testid="progress-reset-btn"]');
+    await page.click('[data-testid="progress-reset-cancel"]');
+    assert((await page.locator('[data-testid="progress-badge"]').textContent())?.trim() === '1 / 24', 'Cancel reset must keep progress');
+    await page.click('[data-testid="progress-reset-btn"]');
+    await page.click('[data-testid="progress-reset-confirm"]');
+    await page.waitForTimeout(100);
+    assert((await page.locator('[data-testid="progress-badge"]').textContent())?.trim() === '0 / 24', 'Confirm reset must clear progress to 0 / 24');
+    await page.click('[data-testid="progress-close"]');
+
+    // ============================================================
+    // Upgrade 3: WebM Export Capability & Smoke Early-Stop Download
+    // ============================================================
+    const webmBtn = page.locator('[data-testid="export-webm"]');
+    const webmVisible = await webmBtn.isVisible();
+    let webmStatus = 'hidden-unsupported';
+    if (webmVisible) {
+      const webmDownloadPromise = page.waitForEvent('download', { timeout: 6000 });
+      await webmBtn.click();
+      await page.waitForTimeout(450);
+      const isRec = await webmBtn.evaluate((el) => el.classList.contains('is-recording'));
+      assert(isRec, 'Expected export-webm button to enter is-recording state');
+      await webmBtn.click(); // early stop -> download .webm
+      const webmDl = await webmDownloadPromise;
+      assert(webmDl.suggestedFilename().endsWith('.webm'), `Unexpected WebM filename: ${webmDl.suggestedFilename()}`);
+      webmStatus = `recorded:${webmDl.suggestedFilename()}`;
+      await page.waitForTimeout(150);
+    }
+
+    // ============================================================
+    // Upgrade 4: Bilingual 中 / EN Toggle + Persistence + KaTeX Intact
+    // ============================================================
+    await page.click('[data-testid="locale-toggle"]');
+    await page.waitForTimeout(180);
+    const enLang = await page.evaluate(() => document.documentElement.lang);
+    assert(enLang === 'en', `Expected document.lang='en', got '${enLang}'`);
+    const enNavText = (await page.locator('[data-chapter-id="ch1"] .chapter-pill-name').textContent())?.trim();
+    assert(enNavText === 'Vec', `Expected EN short title 'Vec', got '${enNavText}'`);
+    const enTopbarH = await page.evaluate(() => document.querySelector('.topbar')?.getBoundingClientRect().height || 0);
+    assert(enTopbarH > 0 && enTopbarH <= 68, `[desktop EN] Expected single-row topbar <= 68px, got ${enTopbarH}px`);
+    const enOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    assert(enOverflow, '[desktop EN] Horizontal overflow detected');
+    const enKatex = await page.locator('[data-testid="math-host"] .katex').count();
+    assert(enKatex >= 1, '[desktop EN] KaTeX missing after EN switch');
+
+    // Reload preserves EN locale
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.waitForTimeout(200);
+    assert((await page.evaluate(() => document.documentElement.lang)) === 'en', 'EN locale did not persist across reload');
+    // Toggle back to Chinese
+    await page.click('[data-testid="locale-toggle"]');
+    await page.waitForTimeout(150);
+    assert((await page.evaluate(() => document.documentElement.lang)) === 'zh-CN', 'Locale did not toggle back to zh-CN');
+
+    // Verify Service Worker registration & offline cache activation
+    const swInfo = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return { supported: false };
+      const reg = await navigator.serviceWorker.ready;
+      return {
+        supported: true,
+        scope: reg.scope,
+        active: Boolean(reg.active),
+        caches: await caches.keys(),
+      };
+    });
+    assert(!swInfo.supported || swInfo.active, 'Service Worker did not activate');
+    console.log('[Upgrades] Verified share link, progress persistence, WebM:', webmStatus, 'i18n, SW:', JSON.stringify(swInfo));
+
     await desktopCtx.close();
 
     // ============================================================
@@ -367,6 +530,13 @@ async function run() {
       () => document.documentElement.scrollWidth <= window.innerWidth
     );
     assert(mobileLightOverflow, '[mobile] Horizontal overflow in light theme');
+
+    await mPage.click('[data-testid="locale-toggle"]');
+    await mPage.waitForTimeout(120);
+    const mobileEnOverflow = await mPage.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth
+    );
+    assert(mobileEnOverflow, '[mobile] Horizontal overflow in EN locale');
 
     await mobileCtx.close();
 

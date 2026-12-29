@@ -7,11 +7,19 @@ import {
   norm,
   project,
 } from '../core/linalg';
+import {
+  asBoolean,
+  asEnum,
+  asInt,
+  asNumberVector,
+  asPointList2D,
+} from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   ThemeMode,
   Vec2,
@@ -152,8 +160,10 @@ export const ch5Orthogonality: ChapterModule = {
     let lsContainer: HTMLElement | null = null;
     let gsContainer: HTMLElement | null = null;
     let modelSeg: { setValue(v: string): void } | null = null;
+    let residualsToggle: { setChecked(c: boolean): void } | null = null;
     let gsDimSeg: { setValue(v: string): void } | null = null;
     let gsStepSlider: { setValue(v: number): void } | null = null;
+    let gsOrthonormalToggle: { setChecked(c: boolean): void } | null = null;
     let gsVecInputsWrap: HTMLElement | null = null;
     let gsVecInputs: Array<{ setVector(v: VecN): void }> = [];
 
@@ -730,7 +740,7 @@ export const ch5Orthogonality: ChapterModule = {
         notifyChallenge();
       },
     });
-    ctx.ui.createToggle(lsContainer, {
+    residualsToggle = ctx.ui.createToggle(lsContainer, {
       label: '显示正交残差垂线',
       checked: showResiduals,
       onChange: (checked) => {
@@ -808,7 +818,7 @@ export const ch5Orthogonality: ChapterModule = {
         renderAll();
       },
     });
-    ctx.ui.createToggle(gsContainer, {
+    gsOrthonormalToggle = ctx.ui.createToggle(gsContainer, {
       label: '归一化为单位正交基 qₖ',
       checked: gsShowOrthonormal,
       onChange: (checked) => {
@@ -944,6 +954,66 @@ export const ch5Orthogonality: ChapterModule = {
 
       getChallengeValidation(): ChallengeValidation | null {
         return validateChallenge();
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          mode,
+          fitModel,
+          showResiduals,
+          points: clonePoints2D(points),
+          gsDim,
+          gsVecs2D: gsVecs2D.map((v) => [v[0], v[1]]),
+          gsVecs3D: gsVecs3D.map((v) => [v[0], v[1], v[2]]),
+          gsStep,
+          gsShowOrthonormal,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        animator.cancel();
+        if (!raw || typeof raw !== 'object') return;
+
+        mode = asEnum(raw.mode, ['ls', 'gs'] as const, mode);
+        fitModel = asEnum(raw.fitModel, ['linear', 'quadratic'] as const, fitModel);
+        showResiduals = asBoolean(raw.showResiduals, showResiduals);
+        points = asPointList2D(raw.points, 3, 10, points, -6, 6, -4.5, 4.5);
+
+        if (raw.gsDim === 2 || raw.gsDim === 3) {
+          gsDim = raw.gsDim;
+        }
+        if (Array.isArray(raw.gsVecs2D) && raw.gsVecs2D.length === 2) {
+          const v0 = asNumberVector(raw.gsVecs2D[0], 2, gsVecs2D[0], -5, 5);
+          const v1 = asNumberVector(raw.gsVecs2D[1], 2, gsVecs2D[1], -5, 5);
+          gsVecs2D = [
+            [v0[0], v0[1]],
+            [v1[0], v1[1]],
+          ];
+        }
+        if (Array.isArray(raw.gsVecs3D) && raw.gsVecs3D.length === 3) {
+          const v0 = asNumberVector(raw.gsVecs3D[0], 3, gsVecs3D[0], -5, 5);
+          const v1 = asNumberVector(raw.gsVecs3D[1], 3, gsVecs3D[1], -5, 5);
+          const v2 = asNumberVector(raw.gsVecs3D[2], 3, gsVecs3D[2], -5, 5);
+          gsVecs3D = [
+            [v0[0], v0[1], v0[2]],
+            [v1[0], v1[1], v1[2]],
+            [v2[0], v2[1], v2[2]],
+          ];
+        }
+        gsStep = asInt(raw.gsStep, clamp(gsStep, 1, gsDim), 1, gsDim);
+        gsAnimProgress = 1;
+        gsShowOrthonormal = asBoolean(raw.gsShowOrthonormal, gsShowOrthonormal);
+
+        modeSeg?.setValue(mode);
+        modelSeg?.setValue(fitModel);
+        residualsToggle?.setChecked(showResiduals);
+        gsDimSeg?.setValue(String(gsDim));
+        gsStepSlider?.setValue(gsStep);
+        gsOrthonormalToggle?.setChecked(gsShowOrthonormal);
+        rebuildGsVecInputs();
+        syncControlVisibility();
+        renderAll();
+        notifyChallenge();
       },
 
       setTheme(nextTheme: ThemeMode): void {

@@ -5,11 +5,13 @@ import {
   inertiaIndices,
   leadingPrincipalMinors,
 } from '../core/linalg';
+import { asBoolean, asEnum, asFiniteNumber } from '../core/share';
 import type {
   ChallengeValidation,
   ChapterInstance,
   ChapterModule,
   ChapterMountContext,
+  ChapterShareState,
   Mat,
   QuadraticDefiniteness,
   ThemeMode,
@@ -189,6 +191,8 @@ export const ch7Quadratic: ChapterModule = {
     let sL1: { setValue(v: number): void } | null = null;
     let sL2: { setValue(v: number): void } | null = null;
     let sTheta: { setValue(v: number): void } | null = null;
+    let contoursPlaneToggle: { setChecked(c: boolean): void } | null = null;
+    let contourInsetToggle: { setChecked(c: boolean): void } | null = null;
 
     function getMatrix(): Mat {
       return [
@@ -668,7 +672,7 @@ export const ch7Quadratic: ChapterModule = {
     });
 
     const secView = ctx.ui.createSection(ctx.controlsHost, '等高线与视角');
-    ctx.ui.createToggle(secView, {
+    contoursPlaneToggle = ctx.ui.createToggle(secView, {
       label: '在 z = 0 平面投影 2D 等高线',
       checked: showContoursOnPlane,
       onChange: (checked) => {
@@ -676,7 +680,7 @@ export const ch7Quadratic: ChapterModule = {
         renderScene();
       },
     });
-    ctx.ui.createToggle(secView, {
+    contourInsetToggle = ctx.ui.createToggle(secView, {
       label: '显示右上角 2D 等高线俯视窗',
       checked: showContourInset,
       onChange: (checked) => {
@@ -741,6 +745,54 @@ export const ch7Quadratic: ChapterModule = {
 
       getChallengeValidation(): ChallengeValidation | null {
         return validateChallenge();
+      },
+
+      getShareState(): ChapterShareState {
+        return {
+          editMode,
+          a11,
+          a12,
+          a22,
+          lambda1,
+          lambda2,
+          angleDeg,
+          showContoursOnPlane,
+          showContourInset,
+        };
+      },
+
+      applyShareState(raw: ChapterShareState): void {
+        animator.cancel();
+        if (!raw || typeof raw !== 'object') return;
+
+        editMode = asEnum(raw.editMode, ['entries', 'spectral'] as const, editMode);
+        const nextA11 = asFiniteNumber(raw.a11, a11, -3, 3);
+        const nextA12 = asFiniteNumber(raw.a12, a12, -3, 3);
+        const nextA22 = asFiniteNumber(raw.a22, a22, -3, 3);
+        const nextL1 = asFiniteNumber(raw.lambda1, lambda1, -3, 3);
+        const nextL2 = asFiniteNumber(raw.lambda2, lambda2, -3, 3);
+        const nextAngle = asFiniteNumber(raw.angleDeg, angleDeg, -180, 180);
+        showContoursOnPlane = asBoolean(raw.showContoursOnPlane, showContoursOnPlane);
+        showContourInset = asBoolean(raw.showContourInset, showContourInset);
+
+        if (editMode === 'spectral') {
+          lambda1 = nextL1;
+          lambda2 = nextL2;
+          angleDeg = nextAngle;
+          sL1?.setValue(lambda1);
+          sL2?.setValue(lambda2);
+          sTheta?.setValue(angleDeg);
+          syncEntriesFromSpectral();
+        } else {
+          setEntries(nextA11, nextA12, nextA22);
+        }
+
+        contoursPlaneToggle?.setChecked(showContoursOnPlane);
+        contourInsetToggle?.setChecked(showContourInset);
+        editSeg?.setValue(editMode);
+        syncEditModeVisibility();
+        renderAll();
+        notifyChallenge();
       },
 
       setTheme(nextTheme: ThemeMode): void {
